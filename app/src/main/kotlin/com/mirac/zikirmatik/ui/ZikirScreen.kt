@@ -88,6 +88,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mirac.zikirmatik.data.ZikirItem
+import com.mirac.zikirmatik.data.ZikirTextSanitizer
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -99,11 +100,17 @@ fun ZikirScreen(viewModel: ZikirViewModel) {
     val zikirInputFocusRequester = remember { FocusRequester() }
 
     var localTitle by remember(activeItem.id) { mutableStateOf(activeItem.title) }
+    LaunchedEffect(activeItem.id, activeItem.title) {
+        if (localTitle != activeItem.title) {
+            localTitle = activeItem.title
+        }
+    }
     var showResetDialog by remember { mutableStateOf(false) }
     var showNewZikirDialog by remember { mutableStateOf(false) }
     var showZikirListSheet by remember { mutableStateOf(false) }
     var showCustomTargetDialog by remember { mutableStateOf(false) }
     var showSetCountDialog by remember { mutableStateOf(false) }
+    var pendingDeleteItem by remember { mutableStateOf<ZikirItem?>(null) }
 
     val scheme = MaterialTheme.colorScheme
 
@@ -208,8 +215,9 @@ fun ZikirScreen(viewModel: ZikirViewModel) {
                     OutlinedTextField(
                         value = localTitle,
                         onValueChange = { updated ->
-                            localTitle = updated
-                            viewModel.updateActiveZikirTitle(updated)
+                            val safeText = ZikirTextSanitizer.sanitizeTitle(updated)
+                            localTitle = safeText
+                            viewModel.updateActiveZikirTitle(safeText)
                         },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -487,7 +495,7 @@ fun ZikirScreen(viewModel: ZikirViewModel) {
                     showZikirListSheet = false
                 },
                 onDelete = { item ->
-                    viewModel.deleteZikir(item.id)
+                    pendingDeleteItem = item
                 },
                 onAddNew = {
                     showZikirListSheet = false
@@ -496,11 +504,40 @@ fun ZikirScreen(viewModel: ZikirViewModel) {
             )
         }
     }
+
+    // Zikir Silme Onay Penceresi
+    pendingDeleteItem?.let { itemToDelete ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteItem = null },
+            title = { Text("Zikri Sil", fontWeight = FontWeight.Bold) },
+            text = {
+                val label = itemToDelete.title.ifBlank { "İsimsiz Zikir" }
+                Text("\"$label\" kaydını (Çekilen: ${itemToDelete.count}) silmek istiyor musunuz?")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.deleteZikir(itemToDelete.id)
+                        HapticHelper.lightTap(context, state.vibrationEnabled)
+                        pendingDeleteItem = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = scheme.error)
+                ) {
+                    Text("Sil", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteItem = null }) {
+                    Text("Vazgeç")
+                }
+            }
+        )
+    }
 }
 
 @Composable
 private fun TopHeaderBar(
-    totalCount: Int,
+    totalCount: Long,
     vibrationEnabled: Boolean,
     darkMode: Boolean,
     savedCount: Int,
@@ -509,27 +546,43 @@ private fun TopHeaderBar(
     onOpenList: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Text(
                 text = "Zikirmatik",
                 fontSize = 22.sp,
                 fontWeight = FontWeight.ExtraBold,
-                color = scheme.onBackground
+                color = scheme.onBackground,
+                maxLines = 1,
+                softWrap = false
             )
-            Text(
-                text = "Toplam çekilen: $totalCount",
-                fontSize = 12.sp,
-                color = scheme.onSurfaceVariant
-            )
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = scheme.surfaceVariant.copy(alpha = 0.7f)
+            ) {
+                Text(
+                    text = "Toplam: $totalCount",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = scheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
         }
 
+        Spacer(modifier = Modifier.height(6.dp))
+
         Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             SmallPillButton(
@@ -573,6 +626,8 @@ private fun SmallPillButton(
             color = contentColor,
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
         )
     }
@@ -611,8 +666,28 @@ private fun CounterRingDisplay(
         CurvedRingTextHelper.normalizeRingText(zikirTitle)
     }
 
-    // Smooth circular flow offset only activates when text exceeds 2-ring static capacity
-    var needsTicker by remember(normalizedRingText) { mutableStateOf(false) }
+    val dialSizePx = with(density) { 268.dp.toPx() }
+    val strokeWidthPx = with(density) { 13.dp.toPx() }
+    val outerRingInnerRadiusPx = ((dialSizePx - strokeWidthPx) / 2f) - (strokeWidthPx / 2f)
+
+    val preferredRingTextPx = with(density) { 13.5.dp.toPx() }
+    val minSingleRingTextPx = with(density) { 10.5.dp.toPx() }
+    val minDoubleRingTextPx = with(density) { 9.5.dp.toPx() }
+
+    val measurePaint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
+    val ringPlan = remember(normalizedRingText, outerRingInnerRadiusPx, preferredRingTextPx) {
+        CurvedRingTextHelper.prepareRingTextPlan(
+            rawText = normalizedRingText,
+            outerRingInnerRadiusPx = outerRingInnerRadiusPx,
+            preferredTextSizePx = preferredRingTextPx,
+            minSingleRingTextSizePx = minSingleRingTextPx,
+            minDoubleRingTextSizePx = minDoubleRingTextPx,
+            measurePaint = measurePaint
+        )
+    }
+
+    // Smooth circular flow offset only activates when plan is CircularTicker
+    val needsTicker = ringPlan is RingTextPlan.CircularTicker
     var scrollOffsetPx by remember(normalizedRingText) { mutableFloatStateOf(0f) }
     val speedPxPerSec = with(density) { 38.dp.toPx() }
     LaunchedEffect(normalizedRingText, needsTicker) {
@@ -638,10 +713,6 @@ private fun CounterRingDisplay(
     val nativePath = remember { Path() }
     val nativeOval = remember { RectF() }
 
-    val preferredRingTextPx = with(density) { 13.5.dp.toPx() }
-    val minSingleRingTextPx = with(density) { 10.5.dp.toPx() }
-    val minDoubleRingTextPx = with(density) { 9.5.dp.toPx() }
-
     val completedTours = if (target > 0) count / target else 0
 
     Box(
@@ -655,7 +726,7 @@ private fun CounterRingDisplay(
         val innerGuideColor = scheme.onSurfaceVariant.copy(alpha = 0.12f)
 
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val strokeWidth = 13.dp.toPx()
+            val strokeWidth = strokeWidthPx
             val diameter = size.minDimension - strokeWidth
             val topLeft = Offset((size.width - diameter) / 2f, (size.height - diameter) / 2f)
             val arcSize = Size(diameter, diameter)
@@ -703,22 +774,15 @@ private fun CounterRingDisplay(
                 style = Stroke(width = 1.dp.toPx())
             )
 
-            // Curved circular text inside the counter ring
-            val usedTicker = drawCurvedZikirInsideRing(
-                rawText = normalizedRingText,
-                outerRingInnerRadiusPx = outerRingInnerRadius,
+            // Precomputed curved circular text inside the counter ring (zero draw-phase allocations/state writes)
+            drawPreparedRingTextPlan(
+                plan = ringPlan,
                 textColor = ringTextColor,
-                preferredTextSizePx = preferredRingTextPx,
-                minSingleRingTextSizePx = minSingleRingTextPx,
-                minDoubleRingTextSizePx = minDoubleRingTextPx,
                 scrollOffsetPx = scrollOffsetPx,
                 paint = nativePaint,
                 path = nativePath,
                 oval = nativeOval
             )
-            if (needsTicker != usedTicker) {
-                needsTicker = usedTicker
-            }
         }
 
         Column(
@@ -921,7 +985,7 @@ private fun NewZikirDialog(
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(
                     value = title,
-                    onValueChange = { title = it },
+                    onValueChange = { title = ZikirTextSanitizer.sanitizeTitle(it) },
                     label = { Text("Çekilecek Zikir") },
                     placeholder = { Text("Örn: Hasbünallahu ve ni'mel vekîl") },
                     modifier = Modifier.fillMaxWidth(),
@@ -987,6 +1051,7 @@ private fun NumberInputDialog(
         },
         confirmButton = {
             Button(
+                enabled = text.isNotBlank(),
                 onClick = {
                     val parsed = text.toIntOrNull() ?: 0
                     onConfirm(parsed)

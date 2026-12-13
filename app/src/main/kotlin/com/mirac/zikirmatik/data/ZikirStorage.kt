@@ -1,8 +1,10 @@
 package com.mirac.zikirmatik.data
 
 import android.content.Context
+import androidx.core.content.edit
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
 
 interface ZikirRepository {
     fun loadState(): ZikirAppState
@@ -23,7 +25,7 @@ class SharedPrefsZikirRepository(context: Context) : ZikirRepository {
 
     override fun saveState(state: ZikirAppState) {
         val json = ZikirJsonSerializer.serialize(state)
-        prefs.edit().putString(KEY_STATE_JSON, json).apply()
+        prefs.edit { putString(KEY_STATE_JSON, json) }
     }
 
     companion object {
@@ -33,6 +35,8 @@ class SharedPrefsZikirRepository(context: Context) : ZikirRepository {
 }
 
 object ZikirJsonSerializer {
+    private const val MAX_JSON_CHARS = 2_000_000
+
     fun serialize(state: ZikirAppState): String {
         val root = JSONObject()
         root.put("activeId", state.activeId)
@@ -40,12 +44,12 @@ object ZikirJsonSerializer {
         root.put("darkMode", state.darkMode)
 
         val arr = JSONArray()
-        for (item in state.items) {
+        for (item in state.items.take(ZikirAppState.MAX_ITEMS)) {
             val obj = JSONObject()
             obj.put("id", item.id)
             obj.put("title", item.title)
-            obj.put("count", item.count)
-            obj.put("target", item.target)
+            obj.put("count", item.count.coerceIn(0, ZikirAppState.MAX_COUNT))
+            obj.put("target", item.target.coerceIn(0, ZikirAppState.MAX_TARGET))
             obj.put("updatedAt", item.updatedAt)
             arr.put(obj)
         }
@@ -54,16 +58,30 @@ object ZikirJsonSerializer {
     }
 
     fun deserialize(raw: String): ZikirAppState {
+        if (raw.length > MAX_JSON_CHARS) {
+            return ZikirAppState()
+        }
         val root = JSONObject(raw)
         val arr = root.optJSONArray("items")
         val items = mutableListOf<ZikirItem>()
+        val seenIds = HashSet<String>()
         if (arr != null) {
-            for (i in 0 until arr.length()) {
+            val limit = minOf(arr.length(), ZikirAppState.MAX_ITEMS)
+            for (i in 0 until limit) {
                 val obj = arr.optJSONObject(i) ?: continue
-                val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
-                val title = obj.optString("title", "")
-                val count = obj.optInt("count", 0).coerceAtLeast(0)
-                val target = obj.optInt("target", 33).coerceAtLeast(0)
+                val rawId = obj.optString("id", "").trim()
+                val id = if (rawId.isNotEmpty() && seenIds.add(rawId)) {
+                    rawId
+                } else {
+                    UUID.randomUUID().toString().also { seenIds.add(it) }
+                }
+                val title = ZikirTextSanitizer.sanitizeTitle(obj.optString("title", ""))
+                val count = obj.optLong("count", 0L)
+                    .coerceIn(0L, ZikirAppState.MAX_COUNT.toLong())
+                    .toInt()
+                val target = obj.optLong("target", 33L)
+                    .coerceIn(0L, ZikirAppState.MAX_TARGET.toLong())
+                    .toInt()
                 val updatedAt = obj.optLong("updatedAt", System.currentTimeMillis())
                 items.add(
                     ZikirItem(

@@ -15,10 +15,37 @@ data class TickerSlice(
     val leadOffsetPx: Float
 )
 
+sealed interface RingTextPlan {
+    data object Empty : RingTextPlan
+
+    data class SingleArc(
+        val text: String,
+        val textSizePx: Float,
+        val radiusPx: Float
+    ) : RingTextPlan
+
+    data class DoubleArc(
+        val outerText: String,
+        val innerText: String,
+        val textSizePx: Float,
+        val outerRadiusPx: Float,
+        val innerRadiusPx: Float
+    ) : RingTextPlan
+
+    data class CircularTicker(
+        val tokens: List<String>,
+        val tokenWidths: FloatArray,
+        val textSizePx: Float,
+        val radiusPx: Float
+    ) : RingTextPlan
+}
+
 object CurvedRingTextHelper {
 
+    private val WHITESPACE_REGEX = Regex("\\s+")
+
     fun normalizeRingText(raw: String): String {
-        return raw.replace(Regex("\\s+"), " ").trim()
+        return raw.replace(WHITESPACE_REGEX, " ").trim()
     }
 
     /**
@@ -142,28 +169,130 @@ object CurvedRingTextHelper {
             leadOffsetPx = leadOffset
         )
     }
+
+    /**
+     * Precomputes glyph measurements and layout geometry outside the Canvas draw loop so
+     * 120Hz frame rendering performs zero Regex, tokenization, or measureText calls.
+     */
+    fun prepareRingTextPlan(
+        rawText: String,
+        outerRingInnerRadiusPx: Float,
+        preferredTextSizePx: Float,
+        minSingleRingTextSizePx: Float,
+        minDoubleRingTextSizePx: Float,
+        measurePaint: Paint
+    ): RingTextPlan {
+        val clean = normalizeRingText(rawText)
+        if (clean.isEmpty() || outerRingInnerRadiusPx <= 20f) return RingTextPlan.Empty
+
+        measurePaint.isAntiAlias = true
+        measurePaint.isSubpixelText = true
+        measurePaint.textAlign = Paint.Align.LEFT
+        measurePaint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+
+        val outerGapPx = preferredTextSizePx * 0.45f
+
+        // 1. Check if text fits on a single curved inner ring
+        measurePaint.textSize = preferredTextSizePx
+        val ascent1Pref = kotlin.math.abs(measurePaint.fontMetrics.ascent)
+        val radius1Pref = (outerRingInnerRadiusPx - outerGapPx - ascent1Pref).coerceAtLeast(20f)
+        val circum1Pref = (2.0 * Math.PI * radius1Pref).toFloat()
+        val maxSingleArcPref = circum1Pref * 0.90f
+        val widthAtPref = measurePaint.measureText(clean)
+
+        if (widthAtPref <= maxSingleArcPref) {
+            return RingTextPlan.SingleArc(
+                text = clean,
+                textSizePx = preferredTextSizePx,
+                radiusPx = radius1Pref
+            )
+        }
+
+        // Try scaling down smoothly toward minSingleRingTextSizePx for single ring
+        val estScale = (maxSingleArcPref / widthAtPref).coerceIn(0f, 1f)
+        val candidateSingleSize = preferredTextSizePx * estScale
+        if (candidateSingleSize >= minSingleRingTextSizePx) {
+            measurePaint.textSize = candidateSingleSize
+            val ascentScaled = kotlin.math.abs(measurePaint.fontMetrics.ascent)
+            val radiusScaled = (outerRingInnerRadiusPx - outerGapPx - ascentScaled).coerceAtLeast(20f)
+            val circumScaled = (2.0 * Math.PI * radiusScaled).toFloat()
+            val maxArcScaled = circumScaled * 0.91f
+            val measuredScaled = measurePaint.measureText(clean)
+            if (measuredScaled <= maxArcScaled) {
+                return RingTextPlan.SingleArc(
+                    text = clean,
+                    textSizePx = candidateSingleSize,
+                    radiusPx = radiusScaled
+                )
+            }
+        }
+
+        // 2. Try 2 concentric curved inner rings before falling back to continuous circular ticker
+        val (part1, part2) = splitIntoTwoRings(clean)
+        if (part2.isNotEmpty()) {
+            measurePaint.textSize = minSingleRingTextSizePx
+            val fm = measurePaint.fontMetrics
+            val ascent = kotlin.math.abs(fm.ascent)
+            val lineStep = ascent + fm.descent + (minSingleRingTextSizePx * 0.22f)
+            val rOuter = (outerRingInnerRadiusPx - outerGapPx - ascent).coerceAtLeast(30f)
+            val rInner = (rOuter - lineStep).coerceAtLeast(20f)
+
+            val maxInnerArc = (2.0 * Math.PI * rInner).toFloat() * 0.90f
+            val maxPartWidth = maxOf(measurePaint.measureText(part1), measurePaint.measureText(part2))
+
+            if (maxPartWidth <= maxInnerArc || (minSingleRingTextSizePx * (maxInnerArc / maxPartWidth)) >= minDoubleRingTextSizePx) {
+                val chosenSize = if (maxPartWidth <= maxInnerArc) {
+                    minSingleRingTextSizePx
+                } else {
+                    (minSingleRingTextSizePx * (maxInnerArc / maxPartWidth)).coerceAtLeast(minDoubleRingTextSizePx)
+                }
+                measurePaint.textSize = chosenSize
+                val fm2 = measurePaint.fontMetrics
+                val asc2 = kotlin.math.abs(fm2.ascent)
+                val step2 = asc2 + fm2.descent + (chosenSize * 0.22f)
+                val finalROuter = (outerRingInnerRadiusPx - outerGapPx - asc2).coerceAtLeast(30f)
+                val finalRInner = (finalROuter - step2).coerceAtLeast(20f)
+
+                return RingTextPlan.DoubleArc(
+                    outerText = part1,
+                    innerText = part2,
+                    textSizePx = chosenSize,
+                    outerRadiusPx = finalROuter,
+                    innerRadiusPx = finalRInner
+                )
+            }
+        }
+
+        // 3. Ultra-long text (> ~180 chars): pre-tokenize & pre-measure for smooth continuous circular flow
+        measurePaint.textSize = minSingleRingTextSizePx
+        val ascTicker = kotlin.math.abs(measurePaint.fontMetrics.ascent)
+        val rTicker = (outerRingInnerRadiusPx - outerGapPx - ascTicker).coerceAtLeast(24f)
+        val loopString = "$clean   ✦   "
+        val tokens = tokenizeCodePoints(loopString)
+        val widths = FloatArray(tokens.size) { idx -> measurePaint.measureText(tokens[idx]) }
+
+        return RingTextPlan.CircularTicker(
+            tokens = tokens,
+            tokenWidths = widths,
+            textSizePx = minSingleRingTextSizePx,
+            radiusPx = rTicker
+        )
+    }
 }
 
 /**
- * Draws [rawText] curved along the inner perimeter of the counter ring.
- * - Short/medium/long texts (up to ~90 chars): 1 centered circular arc inside the ring.
- * - Longer texts (~91..180 chars): 2 concentric inner circular arcs inside the ring.
- * - Ultra-long texts (>180 chars): Smooth continuous circular flow around the inner ring.
+ * Draws a precomputed [RingTextPlan] inside the counter ring with zero per-frame
+ * regex/tokenization/state-mutation overhead.
  */
-fun DrawScope.drawCurvedZikirInsideRing(
-    rawText: String,
-    outerRingInnerRadiusPx: Float,
+fun DrawScope.drawPreparedRingTextPlan(
+    plan: RingTextPlan,
     textColor: Color,
-    preferredTextSizePx: Float,
-    minSingleRingTextSizePx: Float,
-    minDoubleRingTextSizePx: Float,
     scrollOffsetPx: Float,
     paint: Paint,
     path: Path,
     oval: RectF
-): Boolean {
-    val clean = CurvedRingTextHelper.normalizeRingText(rawText)
-    if (clean.isEmpty()) return false
+) {
+    if (plan is RingTextPlan.Empty) return
 
     val cx = size.width / 2f
     val cy = size.height / 2f
@@ -174,138 +303,71 @@ fun DrawScope.drawCurvedZikirInsideRing(
     paint.textAlign = Paint.Align.LEFT
     paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
 
-    val outerGapPx = preferredTextSizePx * 0.45f
-
-    // 1. Check if text fits on a single curved inner ring
-    paint.textSize = preferredTextSizePx
-    val ascent1Pref = kotlin.math.abs(paint.fontMetrics.ascent)
-    val radius1Pref = (outerRingInnerRadiusPx - outerGapPx - ascent1Pref).coerceAtLeast(20f)
-    val circum1Pref = (2.0 * Math.PI * radius1Pref).toFloat()
-    val maxSingleArcPref = circum1Pref * 0.90f
-    val widthAtPref = paint.measureText(clean)
-
-    if (widthAtPref <= maxSingleArcPref) {
-        drawCenteredArcText(
-            text = clean,
-            cx = cx,
-            cy = cy,
-            radiusPx = radius1Pref,
-            paint = paint,
-            path = path,
-            oval = oval
-        )
-        return false
-    }
-
-    // Try scaling down smoothly toward minSingleRingTextSizePx for single ring
-    val estScale = (maxSingleArcPref / widthAtPref).coerceIn(0f, 1f)
-    val candidateSingleSize = (preferredTextSizePx * estScale)
-    if (candidateSingleSize >= minSingleRingTextSizePx) {
-        paint.textSize = candidateSingleSize
-        val ascentScaled = kotlin.math.abs(paint.fontMetrics.ascent)
-        val radiusScaled = (outerRingInnerRadiusPx - outerGapPx - ascentScaled).coerceAtLeast(20f)
-        val circumScaled = (2.0 * Math.PI * radiusScaled).toFloat()
-        val maxArcScaled = circumScaled * 0.91f
-        val measuredScaled = paint.measureText(clean)
-        if (measuredScaled <= maxArcScaled) {
+    when (plan) {
+        RingTextPlan.Empty -> Unit
+        is RingTextPlan.SingleArc -> {
+            paint.textSize = plan.textSizePx
             drawCenteredArcText(
-                text = clean,
+                text = plan.text,
                 cx = cx,
                 cy = cy,
-                radiusPx = radiusScaled,
+                radiusPx = plan.radiusPx,
                 paint = paint,
                 path = path,
                 oval = oval
             )
-            return false
         }
-    }
+        is RingTextPlan.DoubleArc -> {
+            paint.textSize = plan.textSizePx
+            drawCenteredArcText(
+                text = plan.outerText,
+                cx = cx,
+                cy = cy,
+                radiusPx = plan.outerRadiusPx,
+                paint = paint,
+                path = path,
+                oval = oval
+            )
+            drawCenteredArcText(
+                text = plan.innerText,
+                cx = cx,
+                cy = cy,
+                radiusPx = plan.innerRadiusPx,
+                paint = paint,
+                path = path,
+                oval = oval
+            )
+        }
+        is RingTextPlan.CircularTicker -> {
+            paint.textSize = plan.textSizePx
+            val circumTicker = (2.0 * Math.PI * plan.radiusPx).toFloat()
+            val sweepDeg = 338f
+            val arcLenPx = circumTicker * (sweepDeg / 360f)
+            val padPx = 4f
+            val maxVisiblePx = (arcLenPx - padPx * 2f).coerceAtLeast(10f)
 
-    // 2. Try 2 concentric curved inner rings before falling back to continuous circular ticker
-    val (part1, part2) = CurvedRingTextHelper.splitIntoTwoRings(clean)
-    if (part2.isNotEmpty()) {
-        paint.textSize = minSingleRingTextSizePx
-        val fm = paint.fontMetrics
-        val ascent = kotlin.math.abs(fm.ascent)
-        val lineStep = ascent + fm.descent + (minSingleRingTextSizePx * 0.22f)
-        val rOuter = (outerRingInnerRadiusPx - outerGapPx - ascent).coerceAtLeast(30f)
-        val rInner = (rOuter - lineStep).coerceAtLeast(20f)
-
-        val maxInnerArc = (2.0 * Math.PI * rInner).toFloat() * 0.90f
-        val maxPartWidth = maxOf(paint.measureText(part1), paint.measureText(part2))
-
-        if (maxPartWidth <= maxInnerArc || (minSingleRingTextSizePx * (maxInnerArc / maxPartWidth)) >= minDoubleRingTextSizePx) {
-            val chosenSize = if (maxPartWidth <= maxInnerArc) {
-                minSingleRingTextSizePx
-            } else {
-                (minSingleRingTextSizePx * (maxInnerArc / maxPartWidth)).coerceAtLeast(minDoubleRingTextSizePx)
+            val slice = CurvedRingTextHelper.computeTickerSlice(
+                tokens = plan.tokens,
+                tokenWidths = plan.tokenWidths,
+                scrollPx = scrollOffsetPx,
+                maxVisiblePx = maxVisiblePx
+            )
+            if (slice.text.isNotEmpty()) {
+                oval.set(cx - plan.radiusPx, cy - plan.radiusPx, cx + plan.radiusPx, cy + plan.radiusPx)
+                path.reset()
+                path.addArc(oval, 101f, sweepDeg)
+                drawIntoCanvas { canvas ->
+                    canvas.nativeCanvas.drawTextOnPath(
+                        slice.text,
+                        path,
+                        padPx + slice.leadOffsetPx,
+                        0f,
+                        paint
+                    )
+                }
             }
-            paint.textSize = chosenSize
-            val fm2 = paint.fontMetrics
-            val asc2 = kotlin.math.abs(fm2.ascent)
-            val step2 = asc2 + fm2.descent + (chosenSize * 0.22f)
-            val finalROuter = (outerRingInnerRadiusPx - outerGapPx - asc2).coerceAtLeast(30f)
-            val finalRInner = (finalROuter - step2).coerceAtLeast(20f)
-
-            drawCenteredArcText(
-                text = part1,
-                cx = cx,
-                cy = cy,
-                radiusPx = finalROuter,
-                paint = paint,
-                path = path,
-                oval = oval
-            )
-            drawCenteredArcText(
-                text = part2,
-                cx = cx,
-                cy = cy,
-                radiusPx = finalRInner,
-                paint = paint,
-                path = path,
-                oval = oval
-            )
-            return false
         }
     }
-
-    // 3. Ultra-long text (> ~180 chars): smooth continuous circular flow around the inner ring
-    paint.textSize = minSingleRingTextSizePx
-    val ascTicker = kotlin.math.abs(paint.fontMetrics.ascent)
-    val rTicker = (outerRingInnerRadiusPx - outerGapPx - ascTicker).coerceAtLeast(24f)
-    val circumTicker = (2.0 * Math.PI * rTicker).toFloat()
-
-    val loopString = "$clean   ✦   "
-    val tokens = CurvedRingTextHelper.tokenizeCodePoints(loopString)
-    val widths = FloatArray(tokens.size) { idx -> paint.measureText(tokens[idx]) }
-
-    // Leave a small 22-degree opening at 6 o'clock (start at 101 deg, sweep 338 deg)
-    val sweepDeg = 338f
-    val arcLenPx = circumTicker * (sweepDeg / 360f)
-    val padPx = 4f
-    val maxVisiblePx = (arcLenPx - padPx * 2f).coerceAtLeast(10f)
-
-    val slice = CurvedRingTextHelper.computeTickerSlice(
-        tokens = tokens,
-        tokenWidths = widths,
-        scrollPx = scrollOffsetPx,
-        maxVisiblePx = maxVisiblePx
-    )
-    if (slice.text.isNotEmpty()) {
-        oval.set(cx - rTicker, cy - rTicker, cx + rTicker, cy + rTicker)
-        path.reset()
-        path.addArc(oval, 101f, sweepDeg)
-        drawIntoCanvas { canvas ->
-            canvas.nativeCanvas.drawTextOnPath(
-                slice.text,
-                path,
-                padPx + slice.leadOffsetPx,
-                0f,
-                paint
-            )
-        }
-    }
-    return true
 }
 
 private fun DrawScope.drawCenteredArcText(

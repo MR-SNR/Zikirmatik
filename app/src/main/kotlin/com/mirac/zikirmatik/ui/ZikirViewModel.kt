@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import com.mirac.zikirmatik.data.ZikirAppState
 import com.mirac.zikirmatik.data.ZikirItem
 import com.mirac.zikirmatik.data.ZikirRepository
+import com.mirac.zikirmatik.data.ZikirTextSanitizer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -14,21 +15,30 @@ class ZikirViewModel(
     private val repository: ZikirRepository
 ) : ViewModel() {
 
+    private val stateLock = Any()
     private val _state = MutableStateFlow(repository.loadState())
     val state: StateFlow<ZikirAppState> = _state.asStateFlow()
 
-    private fun updateAndPersist(transform: (ZikirAppState) -> ZikirAppState) {
-        val next = transform(_state.value)
-        _state.value = next
-        repository.saveState(next)
+    private inline fun <R> updateAndPersistWithResult(transform: (ZikirAppState) -> Pair<ZikirAppState, R>): R {
+        synchronized(stateLock) {
+            val (next, result) = transform(_state.value)
+            _state.value = next
+            repository.saveState(next)
+            return result
+        }
+    }
+
+    private inline fun updateAndPersist(transform: (ZikirAppState) -> ZikirAppState) {
+        updateAndPersistWithResult { current -> transform(current) to Unit }
     }
 
     fun updateActiveZikirTitle(newTitle: String) {
+        val sanitized = ZikirTextSanitizer.sanitizeTitle(newTitle)
         updateAndPersist { current ->
             val active = current.activeItem
             val updatedItems = current.items.map { item ->
                 if (item.id == active.id) {
-                    item.copy(title = newTitle, updatedAt = System.currentTimeMillis())
+                    item.copy(title = sanitized, updatedAt = System.currentTimeMillis())
                 } else {
                     item
                 }
@@ -38,26 +48,32 @@ class ZikirViewModel(
     }
 
     /**
-     * Increments the active zikir counter by [step].
+     * Increments the active zikir counter by [step], clamped safely to [ZikirAppState.MAX_COUNT].
      * Returns true if a positive target milestone (e.g. 33, 66, 99) was reached on this tap.
      */
     fun increment(step: Int = 1): Boolean {
         if (step <= 0) return false
-        var hitTarget = false
-        updateAndPersist { current ->
+        return updateAndPersistWithResult { current ->
             val active = current.activeItem
-            val nextCount = (active.count + step).coerceAtLeast(0)
-            hitTarget = active.target > 0 && nextCount > 0 && (nextCount % active.target == 0)
-            val updatedItems = current.items.map { item ->
-                if (item.id == active.id) {
-                    item.copy(count = nextCount, updatedAt = System.currentTimeMillis())
-                } else {
-                    item
+            val nextCount = (active.count.toLong() + step.toLong())
+                .coerceIn(0L, ZikirAppState.MAX_COUNT.toLong())
+                .toInt()
+            val hitTarget = nextCount > active.count &&
+                active.target > 0 &&
+                (nextCount % active.target == 0)
+            if (nextCount == active.count) {
+                current to false
+            } else {
+                val updatedItems = current.items.map { item ->
+                    if (item.id == active.id) {
+                        item.copy(count = nextCount, updatedAt = System.currentTimeMillis())
+                    } else {
+                        item
+                    }
                 }
+                current.copy(items = updatedItems) to hitTarget
             }
-            current.copy(items = updatedItems)
         }
-        return hitTarget
     }
 
     /**
@@ -66,14 +82,14 @@ class ZikirViewModel(
      */
     fun decrement(step: Int = 1): Boolean {
         if (step <= 0) return false
-        var changed = false
-        updateAndPersist { current ->
+        return updateAndPersistWithResult { current ->
             val active = current.activeItem
             if (active.count <= 0) {
-                current
+                current to false
             } else {
-                changed = true
-                val nextCount = (active.count - step).coerceAtLeast(0)
+                val nextCount = (active.count.toLong() - step.toLong())
+                    .coerceIn(0L, ZikirAppState.MAX_COUNT.toLong())
+                    .toInt()
                 val updatedItems = current.items.map { item ->
                     if (item.id == active.id) {
                         item.copy(count = nextCount, updatedAt = System.currentTimeMillis())
@@ -81,14 +97,13 @@ class ZikirViewModel(
                         item
                     }
                 }
-                current.copy(items = updatedItems)
+                current.copy(items = updatedItems) to (nextCount < active.count)
             }
         }
-        return changed
     }
 
     fun setExactCount(newCount: Int) {
-        val safeCount = newCount.coerceAtLeast(0)
+        val safeCount = newCount.coerceIn(0, ZikirAppState.MAX_COUNT)
         updateAndPersist { current ->
             val active = current.activeItem
             val updatedItems = current.items.map { item ->
@@ -107,7 +122,7 @@ class ZikirViewModel(
     }
 
     fun setTarget(newTarget: Int) {
-        val safeTarget = newTarget.coerceAtLeast(0)
+        val safeTarget = newTarget.coerceIn(0, ZikirAppState.MAX_TARGET)
         updateAndPersist { current ->
             val active = current.activeItem
             val updatedItems = current.items.map { item ->
@@ -122,17 +137,17 @@ class ZikirViewModel(
     }
 
     fun addNewZikir(title: String, target: Int = 33) {
-        val cleanTitle = title.trim()
+        val cleanTitle = ZikirTextSanitizer.sanitizeTitle(title).trim()
         val newItem = ZikirItem(
             id = UUID.randomUUID().toString(),
             title = cleanTitle,
             count = 0,
-            target = target.coerceAtLeast(0),
+            target = target.coerceIn(0, ZikirAppState.MAX_TARGET),
             updatedAt = System.currentTimeMillis()
         )
         updateAndPersist { current ->
             current.copy(
-                items = listOf(newItem) + current.items,
+                items = (listOf(newItem) + current.items).take(ZikirAppState.MAX_ITEMS),
                 activeId = newItem.id
             )
         }

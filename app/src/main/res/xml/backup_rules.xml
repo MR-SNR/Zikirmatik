@@ -1,5 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
-    <exclude domain="file" path="secret_vault" />
-    <exclude domain="sharedpref" path="hesap_makinesi_vault_meta.xml" />
+    <include domain="sharedpref" path="zikirmatik_prefs.xml" />
 </full-backup-content>

@@ -14,7 +14,7 @@ Zikir çekerken çekilen zikri ekranda yazıp görebileceğiniz, dairesel sayaç
   - Tek elle rahat kullanım için geniş **`+1 ZİKİR ÇEK`** tuşu.
   - Yanlışlıkla fazla basıldığında sayıyı düşürmek için **`−1 Azalt`** tuşu.
   - **Sayıyı Düzenle** ile istenen sayıdan devam edebilme ve onay pencereli **Sıfırla** koruması.
-- **Yan Sayaç (Diğer Uygulamaların Üzerinde Kayan Zikirmatik):** Tek dokunuşla açılan ve ekranın sağ/sol kenarına yapışan dar yan panel sayesinde Instagram veya başka bir uygulamayı kullanırken canlı sayacı görebilir, `+` ve `−` tuşlarıyla anlık zikir sayabilirsiniz (ana uygulamayla gerçek zamanlı senkronize çalışır).
+- **Yan Sayaç (Diğer Uygulamaların Üzerinde Kayan Zikirmatik):** Tek dokunuşla açılan ve ekranın sağ/sol kenarına yapışan dar yan panel sayesinde Instagram veya başka bir uygulamayı kullanırken canlı sayacı görebilir, `+` ve `−` tuşlarıyla anlık zikir sayabilirsiniz (ana uygulamayla gerçek zamanlı senkronize çalışır; sayaç kutusuna 2-3 kez dokunarak veya uzun basarak tekrar ana uygulamaya dönebilirsiniz).
 - **Titreşim Geri Bildirimi:** Her dokunuşta hafif tespih titreşimi, belirlenen hedefe (`33`, `99`, `100`, `500` veya özel hedef) ulaşıldığında çift titreşim uyarısı.
 - **Kayıtlı Zikirler & Kalıcı Hafıza:** Tüm zikirleriniz ve her birinin kaldığı sayı cihaz hafızasında otomatik saklanır; uygulamayı kapatsanız bile kaybolmaz.
 - **Gece / Gündüz Teması:** Göz yormayan zümrüt yeşili gece modu ve ferah gündüz modu.

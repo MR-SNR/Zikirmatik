@@ -15,6 +15,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.provider.Settings
 import android.text.TextUtils
 import android.view.Gravity
@@ -49,6 +50,8 @@ class FloatingSidebarService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var isCollapsed = false
+    private var lastCountTapMs = 0L
+    private var lastAppOpenMs = 0L
     private lateinit var expandedBox: LinearLayout
     private lateinit var collapsedBox: LinearLayout
     private lateinit var zikirTitleView: TextView
@@ -265,7 +268,7 @@ class FloatingSidebarService : Service() {
         }
         expandedBox.addView(zikirTitleView)
 
-        // Live counter readout (long-press opens full Zikirmatik app; single-tap stays in current app)
+        // Live counter readout (double/triple-tap or long-press opens full Zikirmatik app; single-tap stays in current app)
         countView = TextView(this).apply {
             text = "0"
             textSize = 17f
@@ -283,11 +286,18 @@ class FloatingSidebarService : Service() {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(4) }
-            setOnLongClickListener {
-                val openIntent = Intent(this@FloatingSidebarService, MainActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            setOnClickListener {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastAppOpenMs < 600L) return@setOnClickListener
+                if (now - lastCountTapMs <= 420L) {
+                    lastCountTapMs = 0L
+                    openMainApp()
+                } else {
+                    lastCountTapMs = now
                 }
-                startActivity(openIntent)
+            }
+            setOnLongClickListener {
+                openMainApp()
                 true
             }
         }
@@ -492,6 +502,20 @@ class FloatingSidebarService : Service() {
                 else -> false
             }
         }
+    }
+
+    private fun openMainApp() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastAppOpenMs < 600L) return
+        lastAppOpenMs = now
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+            )
+        }
+        startActivity(openIntent)
     }
 
     private fun roundedBg(fillColor: Int, radius: Float, strokeColor: Int): GradientDrawable {

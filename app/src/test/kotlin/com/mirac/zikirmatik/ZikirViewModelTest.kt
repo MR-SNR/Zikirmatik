@@ -6,6 +6,7 @@ import com.mirac.zikirmatik.data.ZikirJsonSerializer
 import com.mirac.zikirmatik.data.ZikirRepository
 import com.mirac.zikirmatik.data.ZikirStateManager
 import com.mirac.zikirmatik.data.ZikirTextSanitizer
+import com.mirac.zikirmatik.overlay.MultiTapDetector
 import com.mirac.zikirmatik.ui.CurvedRingTextHelper
 import com.mirac.zikirmatik.ui.ZikirViewModel
 import org.junit.Assert.assertEquals
@@ -239,5 +240,26 @@ class ZikirViewModelTest {
         // Simulate editing zikir title in main UI -> reflected in shared stateManager immediately
         vm.updateActiveZikirTitle("Hasbünallah")
         assertEquals("Hasbünallah", stateManager.state.value.activeItem.title)
+    }
+
+    @Test
+    fun multiTapDetectorTriggersOnDoubleOrTripleTapWithoutDuplicateLaunches() {
+        val detector = MultiTapDetector(windowMs = 420L, cooldownMs = 600L)
+
+        // Single tap right after boot -> false
+        assertFalse(detector.onTap(0L))
+
+        // Slow second tap (> 420ms) -> false
+        assertFalse(detector.onTap(500L))
+
+        // Rapid 2nd tap (250ms <= 420ms) -> true
+        assertTrue(detector.onTap(750L))
+
+        // Rapid 3rd tap (130ms < 600ms cooldown) -> false (no duplicate launch)
+        assertFalse(detector.onTap(880L))
+
+        // Next pair after cooldown -> first false, second true
+        assertFalse(detector.onTap(1600L))
+        assertTrue(detector.onTap(1900L))
     }
 }

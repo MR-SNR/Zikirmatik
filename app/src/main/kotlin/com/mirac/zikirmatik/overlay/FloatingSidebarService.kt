@@ -50,7 +50,7 @@ class FloatingSidebarService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var isCollapsed = false
-    private var lastCountTapMs = 0L
+    private val countMultiTapDetector = MultiTapDetector(windowMs = 420L, cooldownMs = 600L)
     private var lastAppOpenMs = 0L
     private lateinit var expandedBox: LinearLayout
     private lateinit var collapsedBox: LinearLayout
@@ -287,13 +287,8 @@ class FloatingSidebarService : Service() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(4) }
             setOnClickListener {
-                val now = SystemClock.elapsedRealtime()
-                if (now - lastAppOpenMs < 600L) return@setOnClickListener
-                if (now - lastCountTapMs <= 420L) {
-                    lastCountTapMs = 0L
+                if (countMultiTapDetector.onTap(SystemClock.elapsedRealtime())) {
                     openMainApp()
-                } else {
-                    lastCountTapMs = now
                 }
             }
             setOnLongClickListener {

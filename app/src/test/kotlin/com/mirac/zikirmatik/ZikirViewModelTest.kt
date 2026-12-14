@@ -4,6 +4,7 @@ import com.mirac.zikirmatik.data.ZikirAppState
 import com.mirac.zikirmatik.data.ZikirItem
 import com.mirac.zikirmatik.data.ZikirJsonSerializer
 import com.mirac.zikirmatik.data.ZikirRepository
+import com.mirac.zikirmatik.data.ZikirStateManager
 import com.mirac.zikirmatik.data.ZikirTextSanitizer
 import com.mirac.zikirmatik.ui.CurvedRingTextHelper
 import com.mirac.zikirmatik.ui.ZikirViewModel
@@ -214,5 +215,29 @@ class ZikirViewModelTest {
 
         assertEquals(threadCount * perThread, vm.state.value.activeItem.count)
         assertEquals(threadCount * perThread, repo.loadState().activeItem.count)
+    }
+
+    @Test
+    fun sharedStateManagerSyncsMainUiAndSidebarLive() {
+        val stateManager = ZikirStateManager(FakeZikirRepository())
+        val vm = ZikirViewModel(stateManager)
+
+        assertFalse(vm.isSidebarRunning.value)
+        stateManager.setSidebarRunning(true)
+        assertTrue(vm.isSidebarRunning.value)
+
+        // Simulate 3 taps on the floating sidebar while browsing another app
+        stateManager.increment(1)
+        stateManager.increment(1)
+        stateManager.increment(1)
+        assertEquals(3, vm.state.value.activeItem.count)
+
+        // Simulate 1 decrement tap on the floating sidebar
+        assertTrue(stateManager.decrement(1))
+        assertEquals(2, vm.state.value.activeItem.count)
+
+        // Simulate editing zikir title in main UI -> reflected in shared stateManager immediately
+        vm.updateActiveZikirTitle("Hasbünallah")
+        assertEquals("Hasbünallah", stateManager.state.value.activeItem.title)
     }
 }

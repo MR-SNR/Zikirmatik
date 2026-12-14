@@ -92,8 +92,12 @@ import com.mirac.zikirmatik.data.ZikirTextSanitizer
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun ZikirScreen(viewModel: ZikirViewModel) {
+fun ZikirScreen(
+    viewModel: ZikirViewModel,
+    onToggleSidebar: () -> Unit = {}
+) {
     val state by viewModel.state.collectAsState()
+    val isSidebarRunning by viewModel.isSidebarRunning.collectAsState()
     val activeItem = state.activeItem
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -138,6 +142,11 @@ fun ZikirScreen(viewModel: ZikirViewModel) {
                 vibrationEnabled = state.vibrationEnabled,
                 darkMode = state.darkMode,
                 savedCount = state.items.size,
+                isSidebarRunning = isSidebarRunning,
+                onToggleSidebar = {
+                    focusManager.clearFocus()
+                    onToggleSidebar()
+                },
                 onToggleVibration = {
                     val willEnable = !state.vibrationEnabled
                     viewModel.toggleVibration()
@@ -541,6 +550,8 @@ private fun TopHeaderBar(
     vibrationEnabled: Boolean,
     darkMode: Boolean,
     savedCount: Int,
+    isSidebarRunning: Boolean,
+    onToggleSidebar: () -> Unit,
     onToggleVibration: () -> Unit,
     onToggleTheme: () -> Unit,
     onOpenList: () -> Unit
@@ -585,6 +596,12 @@ private fun TopHeaderBar(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            SmallPillButton(
+                label = if (isSidebarRunning) "Yan Sayaç: Açık ✕" else "Yan Sayaç",
+                containerColor = if (isSidebarRunning) scheme.primary else scheme.secondary.copy(alpha = 0.24f),
+                contentColor = if (isSidebarRunning) scheme.onPrimary else scheme.secondary,
+                onClick = onToggleSidebar
+            )
             SmallPillButton(
                 label = if (vibrationEnabled) "Titreşim: Açık" else "Titreşim: Kapalı",
                 containerColor = if (vibrationEnabled) scheme.primary.copy(alpha = 0.2f) else scheme.surfaceVariant,
